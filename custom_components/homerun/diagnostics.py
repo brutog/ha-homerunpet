@@ -1,4 +1,4 @@
-"""Diagnostics with the token and serials redacted."""
+"""Diagnostics with the token, the stored login and serials redacted."""
 
 from __future__ import annotations
 
@@ -8,10 +8,10 @@ from typing import Any
 from homeassistant.components.diagnostics import async_redact_data
 from homeassistant.core import HomeAssistant
 
-from .const import CONF_CLIENT_DEVICE_ID, CONF_TOKEN
+from .const import CONF_CLIENT_DEVICE_ID, CONF_LOGIN, CONF_TOKEN
 from .coordinator import HomerunConfigEntry
 
-TO_REDACT = {CONF_TOKEN, CONF_CLIENT_DEVICE_ID}
+TO_REDACT = {CONF_TOKEN, CONF_CLIENT_DEVICE_ID, CONF_LOGIN}
 
 
 async def async_get_config_entry_diagnostics(

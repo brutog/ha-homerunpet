@@ -4,9 +4,11 @@ from .client import HomerunClient
 from .exceptions import HomerunApiError, HomerunAuthError, HomerunConnectionError, HomerunError
 from .models import (
     AutoClean,
+    Country,
     Device,
     LitterBoxState,
     LitterMargin,
+    LoginAccount,
     MachineTask,
     NightMode,
     ToiletVisit,
@@ -14,7 +16,9 @@ from .models import (
 
 __all__ = [
     "AutoClean",
+    "Country",
     "Device",
+    "LoginAccount",
     "HomerunApiError",
     "HomerunAuthError",
     "HomerunClient",

@@ -9,11 +9,17 @@ MANUFACTURER = "homerunPET"
 
 CONF_TOKEN = "token"
 CONF_REGION = "region"
-CONF_ALLOW_PASSWORD_LOGIN = "allow_password_login"
-CONF_PHONE = "phone"
-CONF_AREA_CODE = "area_code"
-CONF_PASSWORD = "password"
+CONF_BASE_URL = "base_url"
 CONF_CLIENT_DEVICE_ID = "client_device_id"
+# Stored login for automatic re-login: kind, account, password_hash, country_code,
+# region, area_code. password_hash is the app's MD5Pwd(); the password itself is not kept.
+CONF_LOGIN = "login"
+
+# Config flow fields
+CONF_COUNTRY = "country"
+CONF_ACCOUNT_KIND = "account_kind"
+CONF_ACCOUNT = "account"
+CONF_PASSWORD = "password"
 
 DEFAULT_REGION = "cn"
 

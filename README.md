@@ -1,11 +1,15 @@
 # homerunPET for Home Assistant
 
 [![hacs_badge](https://img.shields.io/badge/HACS-Custom-41BDF5.svg)](https://hacs.xyz/)
-[![Validate](https://github.com/folkerist/ha-homerunpet/actions/workflows/validate.yml/badge.svg)](https://github.com/folkerist/ha-homerunpet/actions/workflows/validate.yml)
+[![Validate](https://github.com/brutog/ha-homerunpet/actions/workflows/validate.yml/badge.svg)](https://github.com/brutog/ha-homerunpet/actions/workflows/validate.yml)
 
 Unofficial Home Assistant integration for **homerunPET (霍曼宠物) self-cleaning litter boxes**
-that use the EZVIZ Wi-Fi module, tested with the **CS106** on a Chinese-region account.
+that use the EZVIZ Wi-Fi module, tested with the **CS106** on Chinese and US accounts.
 It talks to the vendor cloud the same way the phone app does. There is no local API on these boxes.
+
+This is a fork of [folkerist/ha-homerunpet](https://github.com/folkerist/ha-homerunpet) that adds
+an account login which renews itself, and the international app's constants for accounts outside
+China.
 
 > **Not affiliated with, endorsed by or supported by Shenzhen Qianhai Homerun Smart Technology Co., Ltd.**
 > It uses an undocumented API that can change or disappear at any time. Using it may break the
@@ -35,14 +39,24 @@ one field. If the read fails, nothing is written.
 Polling: status, activity, containers, visits, cleanings and faults every minute
 (about 7 requests per box); settings and firmware every 10 minutes and after each change.
 
-## Login: reuse the app's token
+## Login
 
-The cloud keeps **one session per account**: a fresh login can log the phone app out (code `4001`),
-and Chinese accounts log in with an SMS code. So by default the integration does **not** log in;
-it reuses the token the app already has. Using the same token from Home Assistant was verified
-not to log the phone out.
+Two ways to connect, chosen when adding the integration:
 
-How to get the token, no root needed (the app writes its requests to the Android log):
+**Log in with email or phone (recommended).** Pick the country you chose when signing up in the
+app (it decides which cloud the account lives in), then the email or phone number and password.
+When the cloud drops the session, the integration logs in again by itself, so there is nothing to
+renew by hand. Only the app's password hash (`MD5Pwd`, the value the app itself sends) is stored,
+not the password. If the password changes, Home Assistant asks for the new one.
+
+The cloud keeps **one session per account**, so this logs the phone app out (code `4001`), and
+signing the app back in logs Home Assistant out. Home Assistant then logs in again, at most once
+every 5 minutes, so the two do not keep kicking each other out. If you want to keep using the
+app, create a second account and share the litter box with it in the app, then use that account here.
+
+**Paste the app's token.** Reuses the session the app already has, so the phone stays logged in,
+but the token has to be pasted again whenever the cloud drops it. No root needed (the app writes
+its requests to the Android log):
 
 1. Enable USB debugging on the phone, connect it to a computer with `adb`.
 2. Open the homerunPET / 霍曼宠物 app and open the litter box page.
@@ -51,36 +65,36 @@ How to get the token, no root needed (the app writes its requests to the Android
    adb logcat -d | grep -m1 -oE 'x-token: [^ ]+' | cut -d' ' -f2
    ```
 
-Keep the token private: it gives full access to the account. If the cloud rejects it later,
-Home Assistant asks for a new one (re-authentication); take it the same way.
-
-A phone + password login exists for accounts that have a password, but it is off unless you tick
-**"No token: log in with phone and password (risky)"**, because it may log the app out.
+Keep the token private: it gives full access to the account.
 
 ## Installation
 
-HACS → ⋮ → **Custom repositories** → `https://github.com/folkerist/ha-homerunpet`, type
+HACS → ⋮ → **Custom repositories** → `https://github.com/brutog/ha-homerunpet`, type
 **Integration** → install **homerunPET** → restart Home Assistant →
-**Settings → Devices & services → Add integration → homerunPET** → paste the token, pick the region
-(China for 霍曼宠物 accounts).
+**Settings → Devices & services → Add integration → homerunPET** → log in, or paste the token and
+pick the region (China for 霍曼宠物 accounts).
 
 Manual: copy `custom_components/homerun` into `<config>/custom_components/` and restart.
 
 ## Supported devices
 
-Tested: **CS106** (model code `C5F40390`, EZVIZ module, Chinese cloud `api.homerunsmart.com`).
+Tested: **CS106** (EZVIZ module) on the Chinese cloud `api.homerunsmart.com` (model code
+`C5F40390`) and on the US cloud `usapi.homerunsmart.com` (the box reports model `B9012801`).
 Other homerunPET litter boxes with the EZVIZ module (`C627DB69`, `C9EF47BB`, `C58BEDC0`, …) use the
 same API and should work; the newer self-developed boxes (`A90152xx`, `B90152xx`, `A9012803`) use a
-different API and are **not** supported yet. Other regions (EU, US, …) are selectable but untested.
+different API and are **not** supported yet. Other regions (EU, …) are selectable but untested.
 
 Not exposed on purpose: open/reset the entrance, factory reset, reboot, and actions the CS106
 rejects (`ManualLayingCatLitter`) or that need a camera module (`ManualAirClean`).
 
 ## How it works
 
-- `POST https://api.homerunsmart.com/app/v1/...`, body `{"data": {...}, "timestamp": "<unix>", "sign": "<hex>"}`;
+- `POST https://<region>api.homerunsmart.com/app/v1/...`, body `{"data": {...}, "timestamp": "<unix>", "sign": "<hex>"}`;
   `sign = sha256("k=v&" for data keys sorted descending + "appKey=<app secret>&timestamp=<ts>")`.
-  Header `x-token` carries the token.
+  Header `x-token` carries the token, `X-Application-Id` says which app build signed it. The
+  Chinese and the international app each have their own app id and secret.
+- The login screen's country list (`GET https://app.homerunsmartapi.com/v1/common/countries`,
+  HMAC-signed) gives each country's API host and the `countryCode`/`region` its login sends.
 - Box properties and actions go through `POST /app/v1/devices/control`, which the cloud relays to
   the EZVIZ "otap" property/action API (`AutoShovel`, `LitterMargin`, `MachineTask`, `NightMode`,
   `ManualShovel`, `AutomaticSand`, …).
@@ -102,16 +116,18 @@ pip install aiohttp pytest pytest-asyncio && python -m pytest -q tests
 Название homerunPET и логотип принадлежат их владельцу и используются только чтобы обозначить
 совместимые устройства; на логотип лицензия MIT не распространяется.
 
-**Вход.** Облако держит одну сессию на аккаунт: новый вход может выкинуть телефон из приложения,
-а китайские аккаунты входят по SMS. Поэтому интеграция по умолчанию берёт токен приложения:
+**Вход.** Два способа. Рекомендуемый — войти по почте или телефону и паролю, выбрав страну из
+регистрации: когда облако сбросит сессию, интеграция войдёт снова сама; хранится только хеш пароля,
+который отправляет приложение. Облако держит одну сессию на аккаунт, поэтому такой вход выкидывает
+приложение на телефоне (повторный вход — не чаще раза в 5 минут). Чтобы пользоваться и приложением,
+заведите второй аккаунт и поделитесь с ним лотком. Второй способ — вставить токен приложения:
 откройте приложение, подключите телефон с отладкой по USB и выполните
-`adb logcat -d | grep -m1 -oE 'x-token: [^ ]+' | cut -d' ' -f2` (root не нужен). Проверено:
-с этим токеном Home Assistant и телефон работают одновременно. Вход по паролю — только если явно
-отметить «Нет токена: войти по телефону и паролю (рискованно)».
+`adb logcat -d | grep -m1 -oE 'x-token: [^ ]+' | cut -d' ' -f2` (root не нужен); телефон остаётся
+в аккаунте, но токен придётся вставлять заново, когда облако его сбросит.
 
-**Установка.** HACS → ⋮ → «Пользовательские репозитории» → `https://github.com/folkerist/ha-homerunpet`,
+**Установка.** HACS → ⋮ → «Пользовательские репозитории» → `https://github.com/brutog/ha-homerunpet`,
 тип «Интеграция» → установить → перезапустить HA → «Настройки → Устройства и службы → Добавить
-интеграцию → homerunPET» → вставить токен, регион «Китай».
+интеграцию → homerunPET» → войти или вставить токен (регион «Китай» для аккаунтов 霍曼宠物).
 
 **Что есть:** задержка уборки после ухода кошки (1–60 мин), автоуборка, ночной режим, автодосыпание,
 автоприкапывание, защита котят и от детей; кнопки «Убрать сейчас» и «Досыпать наполнитель»; визиты,

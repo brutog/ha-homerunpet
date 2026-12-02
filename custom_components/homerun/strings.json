@@ -3,22 +3,38 @@
     "step": {
       "user": {
         "title": "homerunPET",
-        "description": "Paste the token the app already uses (x-token). It is shown in the phone log: open the app, connect the phone with USB debugging and run `adb logcat -d | grep -m1 -oE 'x-token: [^ ]+'`. Reusing it does not log the phone out.",
-        "data": {
-          "token": "Token",
-          "region": "Cloud region",
-          "allow_password_login": "No token: log in with phone and password (risky)"
-        },
-        "data_description": {
-          "allow_password_login": "A fresh login may log the homerunPET app on your phone out of the account (the cloud keeps one session). If the account is tied to a phone number you cannot receive SMS on, you may lose access. Prefer the token."
+        "description": "How should Home Assistant connect to your homerunPET account?",
+        "menu_options": {
+          "account": "Log in with email or phone (recommended)",
+          "token": "Paste the token of the phone app"
         }
       },
-      "password": {
-        "title": "Password login",
-        "description": "A fresh login may log the homerunPET app on your phone out of the account (the cloud keeps one session). If the account is tied to a phone number you cannot receive SMS on, you may lose access. Prefer the token.",
+      "account": {
+        "title": "Log in",
+        "description": "The cloud keeps one session per account, so logging in here signs the homerunPET app on your phone out; signing the app back in needs this password, so make sure you know it. When the session ends, Home Assistant logs in again by itself. Only a hash of the password is stored, the same one the app sends.",
         "data": {
-          "area_code": "Country code",
-          "phone": "Phone",
+          "country": "Country or region",
+          "account_kind": "Log in with",
+          "account": "Email or phone number",
+          "password": "Password"
+        },
+        "data_description": {
+          "country": "The one you picked when signing up in the app. It decides which cloud the account lives in.",
+          "account": "For a phone number, leave out the country code."
+        }
+      },
+      "token": {
+        "title": "Token",
+        "description": "Paste the token the app already uses (x-token). It is shown in the phone log: open the app, connect the phone with USB debugging and run `adb logcat -d | grep -m1 -oE 'x-token: [^ ]+'`. Reusing it does not log the phone out, but it has to be pasted again whenever the cloud drops it.",
+        "data": {
+          "token": "Token",
+          "region": "Cloud region"
+        }
+      },
+      "reauth_password": {
+        "title": "Log in again",
+        "description": "The cloud rejected the stored login of {account}. Enter the password again.",
+        "data": {
           "password": "Password"
         }
       },
@@ -34,12 +50,13 @@
       "invalid_auth": "The token or password was rejected.",
       "cannot_connect": "Cannot reach the homerun cloud.",
       "no_devices": "No litter boxes in this account.",
-      "token_required": "Enter the token, or tick the password login option."
+      "unknown_country": "Pick a country from the list."
     },
     "abort": {
       "already_configured": "This account is already added.",
-      "reauth_successful": "Token updated.",
-      "wrong_account": "This token belongs to another account."
+      "reauth_successful": "Login updated.",
+      "wrong_account": "This login belongs to another account.",
+      "cannot_connect": "Cannot reach the homerun cloud."
     }
   },
   "selector": {
@@ -51,6 +68,12 @@
         "sgp": "Singapore",
         "ind": "India",
         "sa": "Saudi Arabia"
+      }
+    },
+    "account_kind": {
+      "options": {
+        "email": "Email",
+        "phone": "Phone number"
       }
     }
   },

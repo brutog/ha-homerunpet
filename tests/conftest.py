@@ -54,5 +54,10 @@ class FakeSession:
         status, payload = self.answers[url].pop(0)
         return FakeResponse(status, payload)
 
+    def get(self, url, *, headers, timeout):
+        self.calls.append((url, None, headers))
+        status, payload = self.answers[url].pop(0)
+        return FakeResponse(status, payload)
+
     def sent(self, url):
         return [(body, headers) for u, body, headers in self.calls if u == url]

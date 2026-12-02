@@ -7,36 +7,46 @@ EZVIZ "otap" property/action API.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import secrets
 import string
 import time
+import uuid
+from collections.abc import Callable
 from datetime import date, datetime
 from typing import Any
 
 import aiohttp
 
 from .const import (
-    APP_ID,
-    APP_VERSION,
-    APPLICATION_ID,
+    APP_API_URL,
     BASE_URL_CN,
+    BUILD_CN,
+    BUILD_INTL,
     CLEAN_DELAY_RANGE,
     CATEG_LITTER_BOX,
     CATEGORY_GLOBAL,
     CODE_AUTH_INVALID,
     CODE_OK,
+    COUNTRIES_PATH,
     DOMAIN_CUSTOM,
     OTAP_ACTION,
     OTAP_PROP,
+    AppBuild,
 )
 from .exceptions import HomerunApiError, HomerunAuthError, HomerunConnectionError
-from .models import AutoClean, Device, NightMode, ToiletVisit, parse_dt
-from .signing import build_body, hash_password
+from .models import AutoClean, Country, Device, LoginAccount, NightMode, ToiletVisit, parse_dt
+from .signing import app_api_signature, build_body
 
 _LOGGER = logging.getLogger(__name__)
 TIMEOUT = aiohttp.ClientTimeout(total=20)
+
+# A rejected token is replaced by a fresh login at most this often. Logging in ends the
+# session of the phone app; if the app logs straight back in, the two would otherwise
+# take turns kicking each other out on every request.
+RELOGIN_MIN_INTERVAL = 300.0
 
 
 def _client_device_id() -> str:
@@ -46,7 +56,12 @@ def _client_device_id() -> str:
 
 
 class HomerunClient:
-    """One account. Reuses a token taken from the app; logging in is opt-in (see login())."""
+    """One account.
+
+    Works with a token taken from the app, or with a stored login (`account`): then a
+    token the cloud rejects (code 4001) is replaced by a fresh login and the request is
+    retried once. `on_token` is told about every new token so it can be saved.
+    """
 
     def __init__(
         self,
@@ -54,29 +69,41 @@ class HomerunClient:
         token: str | None = None,
         *,
         base_url: str = BASE_URL_CN,
-        lang: str = "RU",
-        time_zone: str = "Europe/Moscow",
+        build: AppBuild = BUILD_CN,
+        lang: str = "EN",
+        time_zone: str = "UTC",
         client_device_id: str | None = None,
+        account: LoginAccount | None = None,
+        on_token: Callable[[str], None] | None = None,
     ) -> None:
         self._session = session
         self._token = token
         self._base_url = base_url.rstrip("/")
+        self._build = build
         self._lang = lang
         self._time_zone = time_zone
         self._client_device_id = client_device_id or _client_device_id()
+        self._account = account
+        self._on_token = on_token
+        self._login_lock = asyncio.Lock()
+        self._last_login: float | None = None
 
     @property
     def token(self) -> str | None:
         return self._token
+
+    @property
+    def can_relogin(self) -> bool:
+        return self._account is not None
 
     def _headers(self, ts: str) -> dict[str, str]:
         headers = {
             "x-lang": self._lang,
             "Accept-Language": self._lang,
             "Content-Type": "application/json",
-            "X-Application-Id": APPLICATION_ID,
+            "X-Application-Id": self._build.application_id,
             "X-Client-Platform": "Android",
-            "X-Client-App-Version": APP_VERSION,
+            "X-Client-App-Version": self._build.version,
             "X-Client-Device-Id": self._client_device_id,
             "X-Client-Time-Zone": self._time_zone,
             "X-Sign-Timestamp": ts,
@@ -86,9 +113,23 @@ class HomerunClient:
         return headers
 
     async def request(self, path: str, data: dict[str, Any] | None = None) -> Any:
+        """POST a signed request, return its `data`.
+
+        With a stored login, a rejected token is renewed once and the request retried.
+        """
+        token = self._token
+        try:
+            return await self._request_once(path, data)
+        except HomerunAuthError:
+            if self._account is None:
+                raise
+        await self._relogin(rejected=token)
+        return await self._request_once(path, data)
+
+    async def _request_once(self, path: str, data: dict[str, Any] | None = None) -> Any:
         """POST a signed request, return its `data`. Never logs the token or the body."""
         ts = str(int(time.time()))
-        body = build_body(data or {}, ts)
+        body = build_body(data or {}, ts, self._build.sign_secret)
         try:
             async with self._session.post(
                 self._base_url + path,
@@ -113,30 +154,95 @@ class HomerunClient:
 
     # --- Auth -------------------------------------------------------------------------
 
-    async def login_password(
-        self, *, phone: str, password: str, area_code: str = "86", country_code: str = "CN"
-    ) -> str:
-        """Fresh login. WARNING: may end the app's session on the phone (code 4001 there).
+    async def login(self, account: LoginAccount) -> str:
+        """Fresh password login (LoginByPwdActivity.loginApi). Ends the app's session.
 
-        Only call it when the user opted in (allow_password_login).
+        The cloud keeps one session per account, so the phone app is logged out.
         """
-        data = {
-            "countryCode": country_code,
-            "region": country_code,
+        data: dict[str, Any] = {
+            "countryCode": account.country_code,
+            "region": account.region,
             "langType": self._lang,
-            "appId": APP_ID,
-            "areaCode": area_code,
-            "phone": phone,
-            "password": hash_password(password),
-            "deviceId": self._client_device_id,
-            "model": "HomeAssistant",
+            "appId": self._build.app_id,
         }
-        result = await self.request("/app/v1/login/phonePassword", data)
-        token = (result or {}).get("token")
+        if account.kind == "phone":
+            data["areaCode"] = account.area_code
+            data["phone"] = account.account
+            path = "/app/v1/login/phonePassword"
+        else:
+            data["email"] = account.account
+            path = "/app/v1/login/emailPassword"
+        data["password"] = account.password_hash
+        data["deviceId"] = self._client_device_id
+        data["model"] = "HomeAssistant"
+        try:
+            result = await self._request_once(path, data)
+        except HomerunApiError as err:
+            # Wrong password, unknown account etc. come back as business codes.
+            raise HomerunAuthError(f"login rejected: {err.msg or err.code}") from err
+        token = (result or {}).get("token") if isinstance(result, dict) else None
         if not token:
             raise HomerunAuthError("login returned no token")
         self._token = token
+        self._last_login = time.monotonic()
+        if self._on_token is not None:
+            self._on_token(token)
         return token
+
+    async def _relogin(self, *, rejected: str | None) -> None:
+        """Replace a rejected token with a fresh login, once per RELOGIN_MIN_INTERVAL."""
+        assert self._account is not None
+        async with self._login_lock:
+            if self._token != rejected:
+                return  # another request already logged in meanwhile
+            if (
+                self._last_login is not None
+                and time.monotonic() - self._last_login < RELOGIN_MIN_INTERVAL
+            ):
+                # Not an auth failure: the login works, someone else (the phone app) took
+                # the session. Fail this refresh and log in again once the interval passed.
+                raise HomerunApiError(
+                    CODE_AUTH_INVALID, "session taken by another login, retrying later", "login"
+                )
+            _LOGGER.info("homerun token rejected, logging in again")
+            await self.login(self._account)
+
+    async def countries(self) -> list[Country]:
+        """The country list of the app's login screen (newer app API, HMAC-signed)."""
+        ts = str(int(time.time()))
+        nonce = uuid.uuid4().hex[:16]
+        build = BUILD_INTL
+        headers = {
+            "X-Application-Id": build.application_id,
+            "X-Client-Platform": "Android",
+            "X-Client-OS-Version": "14",
+            "X-Client-App-Version": build.version,
+            "X-Client-Device-Model": "HomeAssistant",
+            "X-Client-Device-Brand": "HomeAssistant",
+            "X-Client-Device-Id": self._client_device_id,
+            "X-Client-Time-Zone": self._time_zone,
+            "Accept-Language": self._lang,
+            "Content-Type": "application/json",
+            "X-Sign-Timestamp": ts,
+            "X-Sign-Nonce": nonce,
+            "X-Signature": app_api_signature(build.sign_secret, "GET", COUNTRIES_PATH, ts, nonce),
+        }
+        try:
+            async with self._session.get(
+                APP_API_URL + COUNTRIES_PATH, headers=headers, timeout=TIMEOUT
+            ) as resp:
+                if resp.status >= 400:
+                    raise HomerunConnectionError(f"{COUNTRIES_PATH}: HTTP {resp.status}")
+                payload = await resp.json(content_type=None)
+        except (TimeoutError, aiohttp.ClientError, ValueError) as err:
+            raise HomerunConnectionError(f"{COUNTRIES_PATH}: {type(err).__name__}") from err
+        rows = payload.get("data") if isinstance(payload, dict) else payload
+        if isinstance(rows, dict):
+            rows = rows.get("list")
+        if not isinstance(rows, list):
+            raise HomerunConnectionError(f"{COUNTRIES_PATH}: unexpected answer")
+        countries = [Country.from_api(r) for r in rows if isinstance(r, dict)]
+        return [c for c in countries if c is not None]
 
     # --- Account and devices ------------------------------------------------------------
 
